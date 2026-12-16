@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +111,12 @@ func EstoyCorriendoDesdeLaInstalacion() bool {
 // correr siempre) y a la carpeta de inicio. Asi el operador puede borrar tranquilo el .exe que le
 // quedo en Descargas, que es lo primero que hace cualquiera.
 func InstalarEnElEquipo() (string, error) {
+	mutex, err := crearMutexActualizacion()
+	if err != nil {
+		return "", err
+	}
+	defer syscall.CloseHandle(mutex)
+
 	origen, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -123,6 +128,9 @@ func InstalarEnElEquipo() (string, error) {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(destino), 0700); err != nil {
+		return "", err
+	}
+	if err := recuperarActualizacionInterrumpida(destino); err != nil {
 		return "", err
 	}
 
@@ -178,46 +186,12 @@ func mismaRuta(a, b string) bool {
 // corrupto en el arranque de Windows, que en el proximo login tira "no es una aplicacion Win32
 // valida". Con temporal + rename, o queda el archivo entero o no queda nada.
 func copiarArchivo(origen, destino string) error {
-	entrada, err := os.Open(origen)
+	temporal, err := copiaTemporalActualizacion(origen, destino)
 	if err != nil {
 		return err
 	}
-	defer entrada.Close()
-
-	temporal := destino + ".tmp"
-
-	salida, err := os.OpenFile(temporal, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0700)
-	if err != nil {
-		return err
-	}
-
-	if _, err := io.Copy(salida, entrada); err != nil {
-		salida.Close()
-		os.Remove(temporal)
-		return err
-	}
-
-	if err := salida.Sync(); err != nil {
-		salida.Close()
-		os.Remove(temporal)
-		return err
-	}
-
-	if err := salida.Close(); err != nil {
-		os.Remove(temporal)
-		return err
-	}
-
-	// En Windows, Rename sobre un archivo existente falla: hay que sacarlo primero. Si el destino
-	// esta tomado por un proceso corriendo, esto falla y el temporal se limpia.
-	os.Remove(destino)
-
-	if err := os.Rename(temporal, destino); err != nil {
-		os.Remove(temporal)
-		return err
-	}
-
-	return nil
+	defer os.Remove(temporal)
+	return reemplazarArchivoWindows(temporal, destino)
 }
 
 // DesinstalarDelInicio saca el agente del arranque de Windows.

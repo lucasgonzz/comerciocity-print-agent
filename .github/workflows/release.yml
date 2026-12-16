@@ -38,7 +38,11 @@ jobs:
       # Se compila para Windows desde Linux: los archivos _windows.go entran por GOOS y el
       # ejecutable no necesita nada instalado en la maquina del comercio.
       - name: Compilar
-        run: GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o ComercioCityPrint.exe .
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -X main.versionAgente=$RELEASE_TAG" -o ComercioCityPrint.exe .
 
       - name: Publicar el release
         uses: softprops/action-gh-release@v2
