@@ -25,11 +25,11 @@ const (
 	// tomado un worker de PHP durante toda la espera, y con varias cajas por comercio eso lo voltea.
 	intervaloDeSondeo = 2 * time.Second
 
-	// En reposo el sondeo se espacia. Una caja cerrada de noche no necesita preguntar cada 2s.
-	intervaloEnReposo = 8 * time.Second
-
-	// Despues de este tiempo sin ningun ticket, se pasa al intervalo de reposo.
-	tiempoHastaReposo = 3 * time.Minute
+	// Una cola vacía primero reduce la frecuencia y después pasa al sondeo de reposo.
+	intervaloConColaVacia     = 4 * time.Second
+	tiempoHastaEspaciarSondeo = 10 * time.Second
+	intervaloEnReposo         = 8 * time.Second
+	tiempoHastaReposo         = 30 * time.Second
 
 	// Cada cuanto reporta las impresoras del equipo aunque no haya trabajo.
 	intervaloDeHeartbeat = 60 * time.Second
@@ -315,11 +315,12 @@ func unaVueltaDelBucle(config *Config, ultimoTrabajo *time.Time, erroresSeguidos
 		*erroresSeguidos = 0
 
 		if len(jobs) > 0 {
-			*ultimoTrabajo = time.Now()
-
 			for _, job := range jobs {
 				imprimirTrabajo(config, job)
 			}
+
+			// Tras completar el lote se vuelve a sondear rápido, incluso si imprimirlo demoró.
+			*ultimoTrabajo = time.Now()
 		}
 	}
 
@@ -343,8 +344,12 @@ func esperaHastaLaProximaVuelta(ultimoTrabajo time.Time, erroresSeguidos int) ti
 		return espera
 	}
 
-	if time.Since(ultimoTrabajo) > tiempoHastaReposo {
+	sinTrabajo := time.Since(ultimoTrabajo)
+	if sinTrabajo >= tiempoHastaReposo {
 		return intervaloEnReposo
+	}
+	if sinTrabajo >= tiempoHastaEspaciarSondeo {
+		return intervaloConColaVacia
 	}
 
 	return intervaloDeSondeo
