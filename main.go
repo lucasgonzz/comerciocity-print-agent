@@ -13,9 +13,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,17 +43,47 @@ const (
 	tiempoMaximoDeImpresion = 45 * time.Second
 )
 
+// impresionesEnCurso incluye una llamada al spooler que quedó viva tras el timeout.
+var impresionesEnCurso atomic.Int32
+
 func main() {
+	argumentos := os.Args[1:]
+	if len(argumentos) > 0 && argumentos[0] == modoHelperActualizacion {
+		OcultarConsola()
+		if err := ejecutarHelperActualizacion(argumentos[1:]); err != nil {
+			Log("no se aplicó la actualización: %v", err)
+		}
+		return
+	}
+	if len(argumentos) > 0 && argumentos[0] == modoRecuperarTraspaso {
+		OcultarConsola()
+		if err := ejecutarHelperRecuperacion(argumentos[1:]); err != nil {
+			Log("no se recuperó la actualización interrumpida: %v", err)
+		}
+		return
+	}
+
+	relanzado := len(argumentos) > 0 && argumentos[0] == modoArranqueActualizado
+	if !relanzado && (actualizacionEnCurso() || delegarDesdeInicio() || delegarRecuperacionDesdeCanonico()) {
+		return
+	}
+
 	config, err := leerConfig()
 	if err != nil {
+		if relanzado {
+			Log("el agente actualizado no pudo abrir la configuración: %v", err)
+			return
+		}
 		fmt.Println("No se pudo leer la configuracion:", err)
 		esperarEnter()
 		os.Exit(1)
 	}
 
-	// Sin configuracion, este es el primer arranque: hay alguien mirando la pantalla.
+	// Una actualización no puede iniciar un vínculo nuevo.
 	if config == nil {
-		instalar()
+		if !relanzado {
+			instalar()
+		}
 		return
 	}
 
@@ -65,7 +97,9 @@ func main() {
 	 *   las 40 maquinas se quedarian con la version vieja para siempre.
 	 */
 	if !EstoyCorriendoDesdeLaInstalacion() {
-		actualizar(config)
+		if !relanzado {
+			actualizar(config)
+		}
 		return
 	}
 
@@ -75,8 +109,14 @@ func main() {
 		Log("no se arranca: ya hay otra instancia de este usuario corriendo")
 		return
 	}
+	if relanzado {
+		if err := confirmarArranqueActualizado(config, argumentos[1:]); err != nil {
+			Log("el agente actualizado no confirmó disponibilidad: %v", err)
+			return
+		}
+	}
 
-	Log("agente iniciado | equipo=%s | servidor=%s", config.NombreEquipo, config.ApiURL)
+	Log("agente iniciado | version=%s | equipo=%s | servidor=%s", versionAgente, config.NombreEquipo, config.ApiURL)
 
 	sondear(config)
 }
@@ -116,12 +156,16 @@ func actualizar(config *Config) {
 	fmt.Println("  LISTO. El programa quedo actualizado.")
 	fmt.Println("  Instalado en:", destino)
 	fmt.Println()
-	fmt.Println("  Se va a seguir ejecutando desde esta ventana.")
-	fmt.Println("  Podes minimizarla: no la cierres.")
+	fmt.Println("  El agente instalado se va a abrir automáticamente.")
 	fmt.Println()
 
 	esperarEnter()
 
+	if err := comandoAgenteOculto(destino).Start(); err == nil {
+		return
+	} else {
+		Log("no se pudo abrir la copia instalada después de actualizar: %v", err)
+	}
 	OcultarConsola()
 
 	if !TomarMutexDeInstancia() {
@@ -231,8 +275,14 @@ func instalar() {
 
 	esperarEnter()
 
-	// Se queda sondeando en esta misma corrida para que el operador pueda probar la impresion
-	// desde el sistema sin reiniciar nada.
+	// Arranca la copia que queda en Inicio. Si falla, la sesión actual todavía puede imprimir.
+	if destino != "" {
+		if err := comandoAgenteOculto(destino).Start(); err == nil {
+			return
+		} else {
+			Log("no se pudo abrir la copia instalada al vincular: %v", err)
+		}
+	}
 	OcultarConsola()
 
 	// El mutex se toma tambien aca: si no, esta instancia queda corriendo sin marcar, y el .exe
@@ -258,8 +308,11 @@ func sondear(config *Config) {
 	 * la de ellas.
 	 */
 	terminar := make(chan struct{})
+	ctx, cancelar := context.WithCancel(context.Background())
+	defer cancelar()
+	actualizador := crearActualizadorWindows(ctx)
 
-	go mantenerPresencia(config, terminar)
+	go mantenerPresencia(config, terminar, actualizador)
 
 	ultimoTrabajo := time.Now()
 	erroresSeguidos := 0
@@ -277,7 +330,7 @@ func sondear(config *Config) {
 		 * Windows. El recover envuelve UNA vuelta del bucle, asi que un error puntual en una
 		 * impresion no se lleva puesto al agente.
 		 */
-		termina := unaVueltaDelBucle(config, &ultimoTrabajo, &erroresSeguidos)
+		termina := unaVueltaDelBucle(config, &ultimoTrabajo, &erroresSeguidos, actualizador)
 
 		if termina {
 			return
@@ -286,7 +339,7 @@ func sondear(config *Config) {
 }
 
 // unaVueltaDelBucle hace un ciclo completo y devuelve true si el agente tiene que terminar.
-func unaVueltaDelBucle(config *Config, ultimoTrabajo *time.Time, erroresSeguidos *int) (termina bool) {
+func unaVueltaDelBucle(config *Config, ultimoTrabajo *time.Time, erroresSeguidos *int, actualizador *coordinadorActualizacion) (termina bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			Log("PANIC recuperado en el bucle: %v", r)
@@ -321,6 +374,8 @@ func unaVueltaDelBucle(config *Config, ultimoTrabajo *time.Time, erroresSeguidos
 
 			// Tras completar el lote se vuelve a sondear rápido, incluso si imprimirlo demoró.
 			*ultimoTrabajo = time.Now()
+		} else if actualizador != nil && impresionesEnCurso.Load() == 0 && actualizador.aprovecharColaVacia(time.Now()) {
+			return true
 		}
 	}
 
@@ -402,7 +457,9 @@ func imprimirTrabajo(config *Config, job Job) {
 	 */
 	listo := make(chan error, 1)
 
+	impresionesEnCurso.Add(1)
 	go func() {
+		defer impresionesEnCurso.Add(-1)
 		listo <- ImprimirRaw(job.PrinterName, contenido)
 	}()
 
@@ -439,7 +496,7 @@ func esperarEnter() {
 //
 // Corre en su propia goroutine justamente para que una comandera trabada no lo frene: es lo unico
 // que decide si el sistema deja que las demas cajas manden tickets a este equipo.
-func mantenerPresencia(config *Config, terminar chan struct{}) {
+func mantenerPresencia(config *Config, terminar chan struct{}, actualizador *coordinadorActualizacion) {
 	defer func() {
 		if r := recover(); r != nil {
 			Log("PANIC recuperado en el heartbeat: %v", r)
@@ -456,10 +513,15 @@ func mantenerPresencia(config *Config, terminar chan struct{}) {
 		impresoras, err := ListarImpresoras()
 
 		if err == nil {
-			if enviarHeartbeat(config, impresoras) == ErrNoAutorizado {
+			inicioHeartbeat := time.Now()
+			senal, err := enviarHeartbeat(config, impresoras)
+			if err == ErrNoAutorizado {
 				desvincularse(config)
 				close(terminar)
 				return
+			}
+			if err == nil && actualizador != nil {
+				actualizador.avisar(senal, inicioHeartbeat)
 			}
 		}
 

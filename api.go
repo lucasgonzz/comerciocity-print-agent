@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,21 +81,27 @@ func ValidarApiURL(crudo string) error {
 
 // pedir arma y ejecuta un request contra la API del comercio.
 func pedir(metodo, apiURL, ruta, token string, cuerpo interface{}) ([]byte, int, error) {
+	respuesta, status, _, err := pedirConEncabezados(context.Background(), metodo, apiURL, ruta, token, cuerpo)
+	return respuesta, status, err
+}
+
+// pedirConEncabezados también devuelve los headers para leer la señal del heartbeat.
+func pedirConEncabezados(ctx context.Context, metodo, apiURL, ruta, token string, cuerpo interface{}) ([]byte, int, http.Header, error) {
 	var lector io.Reader
 
 	if cuerpo != nil {
 		serializado, err := json.Marshal(cuerpo)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		lector = bytes.NewReader(serializado)
 	}
 
 	direccion := strings.TrimRight(apiURL, "/") + "/api/" + strings.TrimLeft(ruta, "/")
 
-	req, err := http.NewRequest(metodo, direccion, lector)
+	req, err := http.NewRequestWithContext(ctx, metodo, direccion, lector)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 
 	req.Header.Set("Accept", "application/json")
@@ -104,19 +111,25 @@ func pedir(metodo, apiURL, ruta, token string, cuerpo interface{}) ([]byte, int,
 	if token != "" {
 		req.Header.Set("X-Print-Agent-Token", token)
 	}
+	if metodo == "POST" && ruta == "print-agent/heartbeat" {
+		if _, esRelease := versionNumerica(versionAgente); esRelease {
+			req.Header.Set(headerVersionAgente, versionAgente)
+			req.Header.Set("User-Agent", "ComercioCityPrint/"+versionAgente)
+		}
+	}
 
 	res, err := clienteHTTP.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer res.Body.Close()
 
 	respuesta, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
-		return nil, res.StatusCode, err
+		return nil, res.StatusCode, nil, err
 	}
 
-	return respuesta, res.StatusCode, nil
+	return respuesta, res.StatusCode, res.Header, nil
 }
 
 // mensajeDeError saca el texto que el servidor mando en `error`, para poder mostrarle al operador
@@ -179,20 +192,33 @@ func vincularEnServidor(apiURL, codigo, nombreEquipo string, impresoras []string
 	return payload.Token, nil
 }
 
-// enviarHeartbeat avisa que el equipo sigue vivo y actualiza la lista de impresoras.
-func enviarHeartbeat(config *Config, impresoras []string) error {
+// enviarHeartbeat avisa que el equipo sigue vivo y devuelve la señal opaca de actualización.
+func enviarHeartbeat(config *Config, impresoras []string) (string, error) {
+	return pedirHeartbeat(context.Background(), config, impresoras, false)
+}
+
+// pedirHeartbeat valida adicionalmente HTTP 200 y ok:true al confirmar un binario recién instalado.
+func pedirHeartbeat(ctx context.Context, config *Config, impresoras []string, exigirOK bool) (string, error) {
 	cuerpo := map[string]interface{}{"impresoras": impresoras}
 
-	respuesta, status, err := pedir("POST", config.ApiURL, "print-agent/heartbeat", config.Token, cuerpo)
+	respuesta, status, headers, err := pedirConEncabezados(ctx, "POST", config.ApiURL, "print-agent/heartbeat", config.Token, cuerpo)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	if status != 200 {
-		return mensajeDeError(respuesta, status)
+	if status < 200 || status >= 300 {
+		return "", mensajeDeError(respuesta, status)
+	}
+	if exigirOK {
+		var estado struct {
+			OK bool `json:"ok"`
+		}
+		if status != http.StatusOK || json.Unmarshal(respuesta, &estado) != nil || !estado.OK {
+			return "", errors.New("el heartbeat no confirmó que el agente nuevo está operativo")
+		}
 	}
 
-	return nil
+	return headers.Get(headerSenalActualizacion), nil
 }
 
 // pedirTrabajos trae los tickets pendientes de este equipo.
@@ -212,6 +238,9 @@ func pedirTrabajos(config *Config) ([]Job, error) {
 
 	if err := json.Unmarshal(respuesta, &payload); err != nil {
 		return nil, err
+	}
+	if payload.Jobs == nil {
+		return nil, errors.New("la respuesta del servidor no contiene la cola de impresión")
 	}
 
 	return payload.Jobs, nil
