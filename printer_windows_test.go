@@ -140,3 +140,29 @@ func TestEsperaHastaLaProximaVuelta(t *testing.T) {
 		t.Errorf("la espera supero el techo de %s: %s", intervaloMaximoConError, techo)
 	}
 }
+
+// TestEsperaAumentaCuandoNoHayTickets cubre los cambios de frecuencia y la vuelta al sondeo activo.
+func TestEsperaAumentaCuandoNoHayTickets(t *testing.T) {
+	casos := []struct {
+		nombre          string
+		sinTrabajo      time.Duration
+		erroresSeguidos int
+		espera          time.Duration
+	}{
+		{nombre: "trabajo reciente", sinTrabajo: 9 * time.Second, espera: 2 * time.Second},
+		{nombre: "primer tramo de inactividad", sinTrabajo: 10 * time.Second, espera: 4 * time.Second},
+		{nombre: "justo antes del reposo", sinTrabajo: 29 * time.Second, espera: 4 * time.Second},
+		{nombre: "reposo", sinTrabajo: 30 * time.Second, espera: 8 * time.Second},
+		{nombre: "nuevo ticket tras el reposo", espera: 2 * time.Second},
+		{nombre: "error en reposo", sinTrabajo: time.Minute, erroresSeguidos: 1, espera: 4 * time.Second},
+	}
+
+	for _, caso := range casos {
+		t.Run(caso.nombre, func(t *testing.T) {
+			ultimoTrabajo := time.Now().Add(-caso.sinTrabajo)
+			if espera := esperaHastaLaProximaVuelta(ultimoTrabajo, caso.erroresSeguidos); espera != caso.espera {
+				t.Errorf("tras %s sin trabajo y %d errores espera %s, debe esperar %s", caso.sinTrabajo, caso.erroresSeguidos, espera, caso.espera)
+			}
+		})
+	}
+}

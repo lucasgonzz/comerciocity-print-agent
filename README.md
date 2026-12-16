@@ -27,15 +27,16 @@ imprime ya no necesita estar sentado en la máquina que tiene la impresora enchu
 ## Cómo funciona
 
 ```
-Sistema → cola de trabajos en la API del comercio ← sondeo cada 2s ← Agente → spooler RAW → comandera
+Sistema → cola de trabajos en la API del comercio ← sondeo ← Agente → spooler RAW → comandera
 ```
 
 - **Vinculación:** el sistema genera un código que lleva adentro la dirección de la API. El
   operador lo copia de un botón y lo pega en el agente. El agente lo canjea por un token
   permanente del equipo y guarda `%APPDATA%\ComercioCityPrint\config.json`.
-- **Impresión:** el agente pregunta cada 2 segundos si hay tickets (cada 8 segundos si hace más de
-  3 minutos que no imprime nada). Los recibe en base64, los manda por `winspool.drv` con el tipo de
-  datos `RAW`, e informa cómo salió cada uno.
+- **Impresión:** el agente pregunta cada 2 segundos si hay tickets. Cuando la cola queda vacía,
+  consulta cada 4 segundos desde los 10 segundos de inactividad y cada 8 desde los 30. Al terminar
+  un lote vuelve al intervalo de 2 segundos. Recibe los tickets en base64, los manda por `winspool.drv`
+  con el tipo de datos `RAW` e informa cómo salió cada uno.
 - **Arranque automático:** se copia a `%LOCALAPPDATA%\ComercioCityPrint\` y deja una copia en la
   carpeta de inicio de Windows. **No requiere permisos de administrador.**
 
