@@ -72,10 +72,18 @@ siempre desde el mismo link, así que no hay que tocar nada más:
 https://github.com/lucasgonzz/comerciocity-print-agent/releases/latest/download/ComercioCityPrint.exe
 ```
 
-## Lo que todavía no tiene
+## Actualización automática
 
-- **Firma de código.** El ejecutable va sin firmar, así que Windows muestra SmartScreen la primera
-  vez ("Windows protegió su PC" → *Más información* → *Ejecutar de todas formas"). Las
-  instrucciones del sistema lo explican, porque es donde más gente abandona.
-- **Actualización automática.** Por ahora, para actualizar se descarga la versión nueva y se
-  ejecuta.
+Después de que Admin confirma el despliegue del sistema, el ERP devuelve la señal de actualización
+en el heartbeat del agente. El agente consulta la publicación estable del repositorio oficial y
+descarga una versión posterior con SHA-256 verificado. Espera a que no queden impresiones en curso
+ni trabajos en la cola antes de reiniciarse.
+
+El reemplazo conserva la configuración y comprueba la conexión al ERP antes de volver a tomar
+trabajos. Si el binario nuevo falla, el agente recupera el anterior. Los ejecutables anteriores
+al actualizador requieren una instalación manual inicial desde el botón de descarga del sistema.
+
+## Firma de código
+
+El ejecutable va sin firma de Windows. SmartScreen puede mostrar un aviso al instalarlo manualmente.
+El actualizador verifica el SHA-256 publicado por GitHub para el ejecutable oficial.
