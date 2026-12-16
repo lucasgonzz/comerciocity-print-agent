@@ -203,3 +203,47 @@ func TestSeñalConsumidaIgnoradaYConsultaDePreparacionAsincrona(t *testing.T) {
 		t.Fatal("no se persistió que el equipo ya tiene la última versión")
 	}
 }
+
+func TestSenalExigeHeartbeatRecienteAntesDelHandoff(t *testing.T) {
+	ctx, cancelar := context.WithCancel(context.Background())
+	defer cancelar()
+	inicio := time.Now()
+	puesta := make(chan struct{}, 1)
+	aplicada := make(chan struct{}, 1)
+	a := nuevoCoordinadorActualizacion(
+		ctx,
+		"",
+		func(context.Context) (*candidatoActualizacion, error) {
+			puesta <- struct{}{}
+			return &candidatoActualizacion{}, nil
+		},
+		func(string, *candidatoActualizacion) error { aplicada <- struct{}{}; return nil },
+		func(string) error { t.Error("la señal se consume al relanzar, no al preparar"); return nil },
+		func() time.Duration { return 0 },
+	)
+	a.avisar("deploy", inicio)
+	a.aprovecharColaVacia(inicio)
+	select {
+	case <-puesta:
+	case <-time.After(time.Second):
+		t.Fatal("no se preparó el candidato")
+	}
+	for _, instante := range []time.Time{inicio.Add(5 * time.Minute), inicio.Add(6 * time.Minute)} {
+		if a.aprovecharColaVacia(instante) {
+			t.Fatal("handoff sin un heartbeat reciente")
+		}
+	}
+	a.avisar("deploy", inicio.Add(7*time.Minute))
+	deadline := time.Now().Add(time.Second)
+	for !a.aprovecharColaVacia(inicio.Add(7 * time.Minute)) {
+		if time.Now().After(deadline) {
+			t.Fatal("una confirmación reciente debía habilitar el handoff")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-aplicada:
+	default:
+		t.Fatal("el sondeo no lanzó el aplicador")
+	}
+}
