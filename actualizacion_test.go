@@ -247,3 +247,47 @@ func TestSenalExigeHeartbeatRecienteAntesDelHandoff(t *testing.T) {
 		t.Fatal("el sondeo no lanzó el aplicador")
 	}
 }
+
+func TestConfirmacionTieneQueSerPosteriorALaDescargaYConservarCandidato(t *testing.T) {
+	ctx, cancelar := context.WithCancel(context.Background())
+	defer cancelar()
+	preparaciones := 0
+	a := nuevoCoordinadorActualizacion(
+		ctx, "",
+		func(context.Context) (*candidatoActualizacion, error) {
+			preparaciones++
+			return &candidatoActualizacion{}, nil
+		},
+		func(string, *candidatoActualizacion) error { return nil },
+		func(string) error { t.Error("no se consume preparando"); return nil },
+		func() time.Duration { return 0 },
+	)
+	inicio := time.Now()
+	a.avisar("deploy", inicio)
+	a.aprovecharColaVacia(inicio)
+	limite := time.Now().Add(time.Second)
+	for {
+		a.mu.Lock()
+		preparada := a.candidato != nil
+		a.mu.Unlock()
+		if preparada {
+			break
+		}
+		if time.Now().After(limite) {
+			t.Fatal("no se preparó la descarga")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if a.aprovecharColaVacia(time.Now()) {
+		t.Fatal("la confirmación previa no habilita el traspaso")
+	}
+	a.avisar("", time.Now())
+	if a.aprovecharColaVacia(time.Now()) {
+		t.Fatal("un heartbeat sin señal no habilita el traspaso")
+	}
+	a.avisar("deploy", time.Now())
+	if !a.aprovecharColaVacia(time.Now()) || preparaciones != 1 {
+		t.Fatalf("la señal confirmada debía reaprovechar un candidato, descargas=%d", preparaciones)
+	}
+}
