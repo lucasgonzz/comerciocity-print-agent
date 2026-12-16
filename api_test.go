@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -58,6 +59,39 @@ func TestMensajeDeError(t *testing.T) {
 		if err == nil || err.Error() != caso.esperado {
 			t.Errorf("%s: se esperaba %q y se obtuvo %v", caso.nombre, caso.esperado, err)
 		}
+	}
+}
+
+func TestConfirmarHeartbeatRequiereHTTPOKYJSONOK(t *testing.T) {
+	for _, caso := range []struct {
+		nombre string
+		status int
+		cuerpo string
+		valido bool
+	}{
+		{"autenticado", http.StatusOK, `{"ok":true}`, true},
+		{"sin_contenido", http.StatusNoContent, "", false},
+		{"negativo", http.StatusOK, `{"ok":false}`, false},
+		{"sin_campo", http.StatusOK, `{}`, false},
+		{"no_autorizado", http.StatusUnauthorized, `{"ok":true}`, false},
+	} {
+		t.Run(caso.nombre, func(t *testing.T) {
+			w := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("X-Print-Agent-Token") != "token-vinculado" {
+					t.Error("faltó autenticar el heartbeat")
+				}
+				w.WriteHeader(caso.status)
+				w.Write([]byte(caso.cuerpo))
+			}))
+			defer w.Close()
+			clienteAnterior := clienteHTTP
+			clienteHTTP = w.Client()
+			defer func() { clienteHTTP = clienteAnterior }()
+			_, err := pedirHeartbeat(context.Background(), &Config{ApiURL: w.URL, Token: "token-vinculado"}, nil, true)
+			if (err == nil) != caso.valido {
+				t.Fatalf("confirmación válida=%v: %v", caso.valido, err)
+			}
+		})
 	}
 }
 

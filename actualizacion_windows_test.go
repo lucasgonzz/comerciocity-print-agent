@@ -64,6 +64,12 @@ func TestRecuperarActualizacionInterrumpidaDesdeInicio(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := aplicarArchivosActualizacion(local, filepath.Join(dir, "inicio.exe"), local, func() error {
+		t.Fatal("se inició otra actualización con una pendiente de recuperar")
+		return nil
+	}); err == nil {
+		t.Fatal("se aceptó reemplazar el respaldo mientras seguía pendiente el traspaso")
+	}
 	for i := 0; i < 2; i++ {
 		if err := recuperarActualizacionInterrumpida(local); err != nil {
 			t.Fatal(err)
