@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestActualizacionWindowsConservaInicioYRecuperaBinarioPrevio(t *testing.T) {
@@ -50,6 +51,29 @@ func TestActualizacionWindowsConservaInicioYRecuperaBinarioPrevio(t *testing.T) 
 				t.Fatalf("no se conservó la versión anterior: %q, %v", anterior, err)
 			}
 		}
+	}
+}
+
+func TestTraspasoPuedeRecuperarseCuandoElCandidatoYaSalio(t *testing.T) {
+	ejecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comando := comandoAgenteOculto(ejecutable, "-test.run=^$")
+	if err := comando.Start(); err != nil {
+		t.Fatal(err)
+	}
+	terminado, err := esperarMarcaActualizacion(comando, filepath.Join(t.TempDir(), "agent-ready"), 5*time.Second)
+	if err == nil {
+		t.Fatal("un proceso que salió sin confirmar disponibilidad fue aceptado")
+	}
+	select {
+	case <-terminado:
+	default:
+		t.Fatal("el proceso de prueba no terminó")
+	}
+	if err := detenerCandidatoActualizacion(comando, terminado); err != nil {
+		t.Fatalf("se rechazó recuperar aunque el candidato terminó: %v", err)
 	}
 }
 
