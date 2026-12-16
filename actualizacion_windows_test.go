@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,6 +75,29 @@ func TestTraspasoPuedeRecuperarseCuandoElCandidatoYaSalio(t *testing.T) {
 	}
 	if err := detenerCandidatoActualizacion(comando, terminado); err != nil {
 		t.Fatalf("se rechazó recuperar aunque el candidato terminó: %v", err)
+	}
+}
+
+func TestReintentaRecuperacionSoloCuandoWindowsTieneOcupadoElDestino(t *testing.T) {
+	for _, caso := range []struct {
+		err      error
+		intentos int
+	}{
+		{syscall.Errno(32), 2}, // ERROR_SHARING_VIOLATION
+		{syscall.Errno(33), 2}, // ERROR_LOCK_VIOLATION
+		{syscall.ERROR_ACCESS_DENIED, 1},
+	} {
+		intentos := 0
+		err := reemplazarBinarioParaRecuperar("temporal", "instalado", func(_, _ string) error {
+			intentos++
+			if intentos == 1 {
+				return caso.err
+			}
+			return nil
+		})
+		if intentos != caso.intentos || (err == nil) != (caso.intentos == 2) {
+			t.Fatalf("error %v: intentos=%d, resultado=%v", caso.err, intentos, err)
+		}
 	}
 }
 
